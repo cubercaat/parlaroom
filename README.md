@@ -40,6 +40,10 @@ Foydalanuvchi uch xil usulda ovoz bilan gaplashadi: AI suhbatdosh bilan, bitta t
 - Interfeys 3 tilda: ingliz, o'zbek, rus. O'rganish uchun 11 ta til bor: ingliz, rus, xitoy, koreys, nemis, turk, yapon, arab, fransuz, ispan, o'zbek.
 - Mobilga mos dizayn.
 
+**Bo'sh vaqtda suhbat va musiqa**
+- AI suhbatdosh telefon qo'ng'irog'idek gaplashadi: bir marta bosiladi, keyin navbatma-navbat davom etadi. Ekranda faqat hozir aytilayotgan gap subtitr bo'lib chiqadi.
+- "Michael Jackson qo'yib ber" desangiz, qo'shiqni qo'yadi (kalitsiz 30 soniyalik iTunes preview, `YOUTUBE_API_KEY` bilan YouTube'dan to'liq qo'shiq). Qo'shiq tugagach, u haqida savol beradi yoki boshqasini taklif qiladi. Qo'shiq matnini AI yozmaydi va aytmaydi (mualliflik huquqi).
+
 **O'qish rejasi, darslar va eslatmalar**
 - Reja: maqsad (IELTS bali yoki CEFR daraja) va muddat tanlanadi. Sayt yo'l xaritasini (asos, ko'nikmalar, imtihon mashqi) va kunlik vazifalarni tuzadi. Muddat real emas bo'lsa, buni ochiq aytadi.
 - Kunlik vazifalar: dars, AI bilan gapirish, daftarga yozish (matn yoki daftar rasmi), qoidani yoddan yozish, sinov test bo'limlari. Yozma vazifalarni AI tekshirib, ball va tuzatishlar beradi. Dars, gapirish va test vazifalari o'zi belgilanadi.

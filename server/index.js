@@ -32,7 +32,9 @@ app.use((_req, res, next) => {
     "script-src 'self' 'wasm-unsafe-eval'", // meshopt decoder for the 3D faces
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: https://*.mzstatic.com https://i.ytimg.com",
+    "media-src 'self' blob: data: https://*.itunes.apple.com https://*.mzstatic.com https://*.apple.com",
+    "frame-src https://www.youtube-nocookie.com https://www.youtube.com",
     "connect-src 'self' ws: wss: data: blob:",
     "frame-ancestors 'none'",
   ].join('; '));

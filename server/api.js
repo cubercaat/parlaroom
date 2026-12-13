@@ -282,6 +282,8 @@ router.post('/ai/sessions/:id/messages', auth.requireUser, wrap(async (req, res)
   if (!text) return bad(res, 'empty_message');
   if (busySessions.has(s.id)) return bad(res, 'busy', 409);
   const voice = req.body.mode === 'voice';
+  // app events (a song finished, ...) are not the learner's words: no corrections, no level signals, no stats
+  const isEvent = req.body.mode === 'event' && /^\[Event: /.test(text);
   // seconds the learner actually spoke (measured by the browser), capped to stop abuse
   const speakSeconds = voice ? Math.max(0, Math.min(90, Number(req.body.speakSeconds) || 0)) : 0;
   if (!useAiQuota(req.user)) return bad(res, 'daily_limit', 429);
@@ -291,7 +293,7 @@ router.post('/ai/sessions/:id/messages', auth.requireUser, wrap(async (req, res)
 
   const prev = one('SELECT created_at FROM ai_messages WHERE session_id = ? ORDER BY id DESC LIMIT 1', s.id);
   const t = now();
-  const userMsg = run('INSERT INTO ai_messages (session_id, role, content, mode, created_at) VALUES (?,?,?,?,?)', s.id, 'user', text, voice ? 'voice' : 'text', t);
+  const userMsg = run('INSERT INTO ai_messages (session_id, role, content, mode, created_at) VALUES (?,?,?,?,?)', s.id, 'user', text, isEvent ? 'event' : voice ? 'voice' : 'text', t);
   const history = historyOf(s.id);
 
   let turn;
@@ -304,6 +306,7 @@ router.post('/ai/sessions/:id/messages', auth.requireUser, wrap(async (req, res)
     return bad(res, 'ai_unavailable', 502);
   }
 
+  if (isEvent) { turn.corrections = []; turn.levelSignal = 'same'; }
   let level = s.current_level;
   let assistantId = 0;
   tx(() => {
@@ -323,13 +326,13 @@ router.post('/ai/sessions/:id/messages', auth.requireUser, wrap(async (req, res)
       if (level !== s.current_level) run('UPDATE ai_sessions SET current_level = ? WHERE id = ?', level, s.id);
     }
     const seconds = prev ? Math.max(15, Math.min(120, Math.round((t - prev.created_at) / 1000))) : 20;
-    logActivity(req.user.id, s.lang, voice ? { seconds, messages: 1, speakSeconds, spokenText: text } : { seconds, messages: 1, text });
+    if (!isEvent) logActivity(req.user.id, s.lang, voice ? { seconds, messages: 1, speakSeconds, spokenText: text } : { seconds, messages: 1, text });
   });
 
   res.json({
     user: aiMessageOut(one('SELECT * FROM ai_messages WHERE id = ?', userMsg.lastInsertRowid)),
     assistant: aiMessageOut(one('SELECT * FROM ai_messages WHERE id = ?', assistantId)),
-    currentLevel: level, levelChanged: level !== s.current_level, emotion: turn.emotion || 'neutral', lessonDone: !!(s.lesson && turn.lessonDone),
+    currentLevel: level, levelChanged: level !== s.current_level, emotion: turn.emotion || 'neutral', lessonDone: !!(s.lesson && turn.lessonDone), action: turn.action || null,
   });
   } finally { busySessions.delete(s.id); }
 }));
@@ -587,6 +590,34 @@ router.get('/exams', auth.requireUser, (req, res) => {
   res.json({ exams: all('SELECT id, lang, level, result, created_at AS at FROM exams WHERE user_id = ? ORDER BY id DESC LIMIT 20', req.user.id).map((e) => ({ ...e, result: JSON.parse(e.result) })) });
 });
 
+
+// ---------------------------------------------------------------- music the partner can play
+// Full songs through YouTube when YOUTUBE_API_KEY is set; otherwise 30-second previews from Apple's public iTunes search.
+const musicCache = new Map();
+router.get('/music/search', auth.requireUser, wrap(async (req, res) => {
+  const q = str(req.query.q, 120);
+  if (!q) return bad(res, 'empty_message');
+  if (musicCache.has(q)) return res.json({ track: musicCache.get(q) });
+  let track = null;
+  try {
+    if (process.env.YOUTUBE_API_KEY) {
+      const u = new URL('https://www.googleapis.com/youtube/v3/search');
+      Object.entries({ part: 'snippet', type: 'video', videoEmbeddable: 'true', videoCategoryId: '10', maxResults: '1', q, key: process.env.YOUTUBE_API_KEY }).forEach(([k, v]) => u.searchParams.set(k, v));
+      const j = await (await fetch(u, { signal: AbortSignal.timeout(8000) })).json();
+      const it = j.items?.[0];
+      if (it) track = { source: 'youtube', videoId: it.id.videoId, title: it.snippet.title, artist: it.snippet.channelTitle, artwork: it.snippet.thumbnails?.high?.url || '' };
+    }
+    if (!track) {
+      const u = new URL('https://itunes.apple.com/search');
+      Object.entries({ term: q, media: 'music', entity: 'song', limit: '1' }).forEach(([k, v]) => u.searchParams.set(k, v));
+      const j = await (await fetch(u, { signal: AbortSignal.timeout(8000) })).json();
+      const it = j.results?.[0];
+      if (it?.previewUrl) track = { source: 'preview', previewUrl: it.previewUrl, title: it.trackName, artist: it.artistName, artwork: (it.artworkUrl100 || '').replace('100x100', '300x300'), link: it.trackViewUrl };
+    }
+  } catch (err) { console.error('[music]', err.message); }
+  if (track) { musicCache.set(q, track); if (musicCache.size > 300) musicCache.delete(musicCache.keys().next().value); }
+  res.json({ track });
+}));
 
 // ---------------------------------------------------------------- study plan (IELTS / CEFR goal + deadline -> daily tasks)
 function planOut(p, user) {

@@ -80,6 +80,9 @@ export default async function aiChat({ params, onLeave }) {
         : [tappableText(m.content, lang), m.help ? h('span', { class: 'bubble-help', lang: native }, m.help) : null];
       thread.append(h('div', { class: 'msg' }, personaAvatar(persona, 'sm'),
         h('div', { class: 'stack' }, h('div', { class: `bubble ${m.parts ? 'parts' : ''}` }, ...body), h('span', { class: 'time' }, clock(m.at)))));
+    } else if (m.mode === 'event') {
+      const song = m.content.match(/"(.+?)" by (.+?) (?:was|finished)/);
+      thread.append(h('p', { class: 'sys-line' }, '♪ ', song ? `${song[1]} · ${song[2]}` : t('music.event')));
     } else {
       thread.append(h('div', { class: 'msg me' }, h('div', { class: 'stack' },
         h('div', { class: `bubble ${m.mode === 'voice' ? 'spoken' : ''}`, lang }, m.content),
@@ -98,11 +101,12 @@ export default async function aiChat({ params, onLeave }) {
   const status = h('p', { class: 'vstatus', 'aria-live': 'polite' });
   const aiCaption = h('p', { class: 'caption', lang });
   const helpBox = h('p', { class: 'helper', lang: native, hidden: true });
-  const board = h('div', { class: 'board', hidden: true, 'aria-live': 'polite' });
   const vcenter = h('div', { class: 'vcenter' });
   let pendingDone = false;
   const meCaption = h('p', { class: 'caption me', lang });
   const fixesBox = h('div');
+  const nowPlaying = h('div', { class: 'now-playing', hidden: true });
+  let music = null;
   const levelPill = h('span', { class: 'level-pill', title: 'CEFR' }, level);
   const micBtn = h('button', { class: 'mic', 'aria-label': t('voice.call.start') }, icon('mic'));
   const hangBtn = h('button', { class: 'btn side hang', 'aria-label': t('voice.call.end'), title: t('voice.call.end'), hidden: true }, icon('leave'));
@@ -110,14 +114,13 @@ export default async function aiChat({ params, onLeave }) {
   const keysBtn = h('button', { class: 'btn side', 'aria-label': t('voice.keyboard'), 'aria-pressed': String(!voiceOK), title: t('voice.keyboard') }, icon('keyboard'));
   // Beginners may answer in their own language: the mic can listen in either.
   let micLang = lang;
-  const langBtn = h('button', { class: 'btn side mic-lang', title: t('voice.miclang'), 'aria-label': t('voice.miclang') }, (lang || '').toUpperCase());
+  const langBtn = h('button', { class: 'mic-lang', title: t('voice.miclang'), 'aria-label': t('voice.miclang') }, icon('mic'), (lang || '').toUpperCase());
   langBtn.onclick = () => {
     micLang = micLang === lang ? native : lang;
-    langBtn.textContent = micLang.toUpperCase();
+    langBtn.replaceChildren(icon('mic'), micLang.toUpperCase());
     langBtn.classList.toggle('on', micLang !== lang);
     toast(t('voice.miclang.now', { lang: langLabel(micLang) }));
   };
-  const replayBtn = h('button', { class: 'btn side', 'aria-label': t('voice.replay'), title: t('voice.replay') }, icon('replay'));
   const endBtn = h('button', { class: 'btn btn-ghost btn-sm' }, t('chat.end'));
   const sideBtn = h('button', { class: 'btn btn-ghost btn-sm', 'aria-label': t('voice.transcript') }, icon('transcript'));
 
@@ -138,12 +141,14 @@ export default async function aiChat({ params, onLeave }) {
     micBtn.replaceChildren(icon(m === 'listening' ? 'stop' : 'mic'));
     micBtn.setAttribute('aria-label', t(inCall ? (m === 'listening' ? 'voice.done' : 'voice.tapturn') : 'voice.call.start'));
     micBtn.disabled = m === 'thinking';
+    if (m === 'music') { micBtn.replaceChildren(icon('stop')); micBtn.setAttribute('aria-label', t('music.stop')); }
     hangBtn.hidden = !inCall;
     status.textContent = text ?? {
       idle: !voiceOK ? '' : inCall ? t('voice.tapturn') : t('voice.call.hint'),
       listening: t('voice.listening.call'),
       thinking: t('voice.thinking', { name: persona.name }),
       speaking: t('voice.speaking', { name: persona.name }),
+      music: t('music.playing'),
     }[m];
   }
 
@@ -172,53 +177,105 @@ export default async function aiChat({ params, onLeave }) {
     return (idx) => aiCaption.querySelectorAll('.wd').forEach((el) => { if (+el.dataset.i <= idx) el.classList.add('on'); });
   }
 
-  // ---------------------------------------------------------------- teaching turns: explanations in the learner's language + phrases to repeat
-  function drawBoard(parts) {
-    const rows = parts.map((p) => {
-      if (p.l === 'n') return h('p', { class: 'bn', lang: native }, p.text);
-      const play = h('button', { class: 'bt-play', 'aria-label': t('voice.replay'), title: t('voice.replay') }, icon('play'));
-      play.onclick = () => { if (!canSpeak()) return; speech?.cancel(); stopSpeaking(); speak(p.text, { lang, gender: persona.gender, level: 'A0', voiceKey: persona.name, cloneVoiceId: persona.voiceId }); };
-      return h('div', { class: 'bt' }, canSpeak() ? play : null, h('div', null, h('b', { lang }, tappableText(p.text, lang)), p.say ? h('small', { class: 'bt-say' }, p.say) : null));
-    });
-    board.replaceChildren(...rows);
-    board.hidden = false;
-    vcenter.classList.add('teaching');
-    return rows;
+  // ---------------------------------------------------------------- teaching turns: spoken one after another, shown as a single live subtitle
+  function showPart(p) {
+    if (p.l === 'n') aiCaption.replaceChildren(h('span', { class: 'nat', lang: native }, p.text));
+    else aiCaption.replaceChildren(...[h('span', { class: 'tgt', lang }, tappableText(p.text, lang)), p.say ? h('small', { class: 'say' }, p.say) : null].filter(Boolean));
   }
 
-  function sayParts(parts, emotion) {
-    aiCaption.replaceChildren(); helpBox.hidden = true;
-    const rows = drawBoard(parts);
+  function sayParts(parts, emotion, my) {
+    helpBox.hidden = true;
     setEmotion(emotion);
     const finish = () => {
-      rows.forEach((r) => r.classList.remove('now'));
+      if (my !== turnNo) return;
       speech = null;
       if (!alive) return;
+      const lastT = [...parts].reverse().find((p) => p.l === 't'); // leave the phrase to repeat on screen
+      if (lastT) showPart(lastT);
       afterSpeech(emotion);
     };
-    if (!canSpeak() && !persona.voiceId) { setMode('idle'); finish(); return; }
+    if (!canSpeak() && !persona.voiceId) {
+      aiCaption.replaceChildren(...parts.map((p) => h('span', { class: p.l === 't' ? 'tgt block' : 'nat block', lang: p.l === 't' ? lang : native }, p.l === 't' ? tappableText(p.text, lang) : p.text)));
+      setMode('idle'); setEmotion(emotion, 4000); return;
+    }
     const nativeVoice = !!persona.voiceId || canSpeakLang(native);
     let i = -1; let cur = null; let stopped = false;
     setMode('speaking');
     const next = () => {
-      if (stopped) return;
-      rows[i]?.classList.remove('now');
+      if (stopped || my !== turnNo) return;
       i++;
       if (i >= parts.length) { finish(); return; }
       const p = parts[i];
-      rows[i].classList.add('now');
-      rows[i].scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
-      if (p.l === 'n' && !nativeVoice) { cur = { cancel() {} }; setTimeout(next, Math.min(2600, 500 + p.text.length * 35)); return; }
+      showPart(p);
+      if (p.l === 'n' && !nativeVoice) { cur = { cancel() {} }; setTimeout(next, Math.min(3200, 600 + p.text.length * 45)); return; }
       cur = speak(p.text, { lang: p.l === 't' ? lang : native, gender: persona.gender, level: p.l === 't' ? 'A0' : 'B1', voiceKey: persona.name, emotion, cloneVoiceId: persona.voiceId, onEnd: () => setTimeout(next, p.l === 't' ? 350 : 150) });
     };
-    speech = { cancel() { stopped = true; cur?.cancel(); finish(); } };
+    speech = { cancel() { stopped = true; cur?.cancel(); speech = null; } };
     next();
+  }
+
+  // ---------------------------------------------------------------- music the partner plays
+  function stopMusic() { music?.stop(); music = null; nowPlaying.hidden = true; nowPlaying.replaceChildren(); }
+
+  async function playMusic(query) {
+    stopMusic();
+    rec?.abort();
+    setMode('thinking', t('music.finding'));
+    let track = null;
+    try { ({ track } = await get(`/music/search?q=${encodeURIComponent(query)}`)); } catch { /* reported below */ }
+    if (!alive) return;
+    if (!track) { send(`[Event: the song "${query}" could not be found or played in the app.]`, 'event'); return; }
+    let ended = false;
+    const finished = (early) => {
+      if (ended) return;
+      ended = true;
+      stopMusic();
+      if (!alive) return;
+      send(`[Event: the song "${track.title}" by ${track.artist} ${early ? 'was stopped by the learner' : 'finished playing'}${track.source === 'preview' ? ' (a 30-second preview)' : ''}.]`, 'event');
+    };
+    let media = null; let bar = null; let playBtn = null;
+    if (track.source === 'youtube') {
+      media = h('iframe', { class: 'np-video', src: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(track.videoId)}?autoplay=1&enablejsapi=1&playsinline=1&rel=0&origin=${encodeURIComponent(location.origin)}`, allow: 'autoplay; encrypted-media', title: track.title });
+      const onMsg = (e) => {
+        if (!/youtube/.test(e.origin)) return;
+        try {
+          const d = JSON.parse(e.data);
+          if ((d.event === 'onStateChange' && d.info === 0) || (d.event === 'infoDelivery' && d.info?.playerState === 0)) finished(false);
+        } catch { /* not ours */ }
+      };
+      window.addEventListener('message', onMsg);
+      media.onload = () => media.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*');
+      const frame = media;
+      music = { stop() { window.removeEventListener('message', onMsg); frame.remove(); } };
+    } else {
+      const audio = new Audio(track.previewUrl);
+      bar = h('i');
+      audio.ontimeupdate = () => { bar.style.width = `${(audio.currentTime / (audio.duration || 30)) * 100}%`; };
+      audio.onended = () => finished(false);
+      audio.onerror = () => finished(false);
+      playBtn = h('button', { class: 'np-btn', 'aria-label': t('music.play'), hidden: true, onclick: () => { audio.play(); playBtn.hidden = true; setMode('music'); } }, icon('play'));
+      audio.play().catch(() => { playBtn.hidden = false; setMode('music', t('music.tap')); });
+      music = { stop() { audio.pause(); audio.removeAttribute('src'); } };
+    }
+    const stopBtn = h('button', { class: 'np-btn np-stop', 'aria-label': t('music.stop'), title: t('music.stop'), onclick: () => finished(true) }, icon('stop'));
+    nowPlaying.replaceChildren(...[
+      media,
+      h('div', { class: 'np-row' },
+        track.artwork ? h('img', { class: 'np-art', src: track.artwork, alt: '' }) : h('span', { class: 'np-art' }, '♪'),
+        h('div', { class: 'np-meta' }, h('b', null, track.title), h('small', null, track.artist), bar ? h('span', { class: 'np-bar' }, bar) : null),
+        playBtn, stopBtn)].filter(Boolean));
+    nowPlaying.hidden = false;
+    setMode('music');
   }
 
   // what happens once the partner has finished a turn
   function afterSpeech(emotion) {
     setEmotion(emotion, 3500);
-    if (pendingFixes) { fixesBox.replaceChildren(fixCards(pendingFixes, { lang, gender: persona.gender })); pendingFixes = null; }
+    if (pendingFixes) {
+      fixesBox.replaceChildren(h('button', { class: 'fix-chip', onclick: () => room.classList.add('show-side') }, '✎ ', t('voice.fixes', { n: pendingFixes.length })));
+      pendingFixes = null;
+    }
+    if (pendingMusic) { const q = pendingMusic; pendingMusic = null; playMusic(q); return; }
     if (pendingDone) { pendingDone = false; showLessonDone(); setMode('idle', t('lessons.finished')); inCall = false; return; }
     setMode('idle');
     if (inCall && voiceOK && keysBox.hidden) startListening({ auto: true });
@@ -239,11 +296,13 @@ export default async function aiChat({ params, onLeave }) {
         h('a', { class: 'btn btn-ghost btn-sm', href: '/lessons', 'data-link': '' }, t('lessons.all')))));
   }
 
-  let lastLine = null;
+  let lastLine = null; let pendingMusic = null; let turnNo = 0;
   function say(text, emotion = 'neutral', help = '', parts = null) {
+    const my = ++turnNo; // a new line replaces the one still being spoken; the old one's end is ignored
+    if (speech) { const old = speech; speech = null; old.cancel(); }
+    stopSpeaking();
     lastLine = { content: text, help, parts };
-    if (parts && parts.length) { sayParts(parts, emotion); return; }
-    board.hidden = true; vcenter.classList.remove('teaching');
+    if (parts && parts.length) { sayParts(parts, emotion, my); return; }
     helpBox.textContent = help || ''; helpBox.hidden = !help;
     const mark = showAiLine(text, { animate: canSpeak() });
     const spoken = text.split(/\s+/).filter(Boolean);
@@ -255,6 +314,7 @@ export default async function aiChat({ params, onLeave }) {
       lang, gender: persona.gender, level, voiceKey: persona.name, emotion, cloneVoiceId: persona.voiceId,
       onWord: (i) => { mark(i); face?.word?.(spoken[i], msPerChar); },
       onEnd: () => {
+        if (my !== turnNo) return;
         mark(9999);
         aiCaption.replaceChildren(tappableText(text, lang)); // words become tappable for translation
         speech = null;
@@ -304,7 +364,7 @@ export default async function aiChat({ params, onLeave }) {
   }
 
   async function send(text, msgMode = 'text', seconds = 0) {
-    meCaption.textContent = text;
+    meCaption.textContent = msgMode === 'event' ? '' : text;
     fixesBox.replaceChildren();
     setMode('thinking');
     const pending = { role: 'user', content: text, mode: msgMode, corrections: [], at: Date.now() };
@@ -326,6 +386,7 @@ export default async function aiChat({ params, onLeave }) {
         toast(t(up ? 'chat.level.up' : 'chat.level.down', { level }));
       }
       if (res.lessonDone) pendingDone = true;
+      if (res.action?.type === 'play_music') pendingMusic = res.action.query;
       say(res.assistant.content, res.emotion, res.assistant.help, res.assistant.parts);
     } catch (ex) {
       // keep what they said; offer a one-tap retry
@@ -338,22 +399,20 @@ export default async function aiChat({ params, onLeave }) {
 
   micBtn.onclick = () => {
     if (mode === 'listening') { rec?.stop(); return; } // "I'm done" for this turn
+    if (mode === 'music') { nowPlaying.querySelector('.np-stop')?.click(); return; } // stop the song and talk about it
     if (mode === 'speaking') speech?.cancel();          // interrupt the partner
     inCall = true;
     startListening();
   };
   hangBtn.onclick = () => {
     inCall = false; needTap = false;
-    rec?.abort(); speech?.cancel(); stopSpeaking();
+    rec?.abort(); speech?.cancel(); stopSpeaking(); stopMusic();
     setMode('idle', t('voice.call.ended'));
   };
   keysBtn.onclick = () => {
     keysBox.hidden = !keysBox.hidden;
     keysBtn.setAttribute('aria-pressed', String(!keysBox.hidden));
     if (!keysBox.hidden) keysBox.querySelector('input').focus();
-  };
-  replayBtn.onclick = () => {
-    if (lastLine) { rec?.abort(); say(lastLine.content, 'neutral', lastLine.help, lastLine.parts); }
   };
 
   const keyInput = h('input', { placeholder: level === 'A0' || session.lesson ? t('chat.placeholder.mixed', { lang: langLabel(lang), native: langLabel(native) }) : t('chat.placeholder', { lang: langLabel(lang) }), 'aria-label': t('chat.placeholder', { lang: langLabel(lang) }), maxlength: 1000 });
@@ -370,7 +429,7 @@ export default async function aiChat({ params, onLeave }) {
 
   async function endSession() {
     alive = false; inCall = false;
-    rec?.abort(); meter?.stop(); speech?.cancel(); stopSpeaking();
+    rec?.abort(); meter?.stop(); speech?.cancel(); stopSpeaking(); stopMusic();
     endBtn.disabled = true;
     setMode('thinking', t('chat.ending'));
     try {
@@ -393,18 +452,19 @@ export default async function aiChat({ params, onLeave }) {
       vcenter,
       h('div', null,
         keysBox,
-        h('div', { class: 'vcontrols' }, keysBtn, replayBtn, voiceOK ? micBtn : null, hangBtn, voiceOK && native !== lang && (session.lesson || ['A0', 'A1', 'A2'].includes(level)) ? langBtn : null,
-          h('p', { class: 'vhint' }, t('chat.tapword'))))),
+        h('div', { class: 'vcontrols' }, keysBtn, voiceOK ? micBtn : null, hangBtn))),
     h('aside', { class: 'transcript' },
       h('header', null, h('h4', null, t('voice.transcript')), h('button', { class: 'btn btn-quiet btn-sm', onclick: () => room.classList.remove('show-side') }, '×')),
       thread));
-  vcenter.append(...[sphere, status,
+  const showLang = voiceOK && native !== lang && (session.lesson || ['A0', 'A1', 'A2'].includes(level));
+  vcenter.append(...[sphere, h('div', { class: 'vstatus-row' }, status, showLang ? langBtn : null),
     voiceOK ? null : h('p', { class: 'unsupported' }, t(window.__DEMO__ ? 'voice.preview' : 'voice.unsupported')),
-    h('div', { class: 'vtext' }, aiCaption, board, helpBox, meCaption, fixesBox)].filter(Boolean));
+    nowPlaying,
+    h('div', { class: 'vtext' }, aiCaption, helpBox, meCaption, fixesBox)].filter(Boolean));
   sideBtn.onclick = () => room.classList.toggle('show-side');
   page.append(room);
 
-  onLeave(() => { alive = false; inCall = false; clearTimeout(emoTimer); cancelAnimationFrame(pulseRaf); face?.destroy(); rec?.abort(); meter?.stop(); speech?.cancel(); stopSpeaking(); });
+  onLeave(() => { alive = false; inCall = false; clearTimeout(emoTimer); cancelAnimationFrame(pulseRaf); face?.destroy(); rec?.abort(); meter?.stop(); speech?.cancel(); stopSpeaking(); stopMusic(); });
 
   // Opening line: show and speak the partner's last message
   const lastAi = [...messages].reverse().find((m) => m.role === 'assistant');

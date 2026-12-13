@@ -96,11 +96,14 @@ CORRECTIONS: Check only the learner's LAST message for ${lang} mistakes. ${corre
 DIFFICULTY: Set "level_signal" to "up" only if the learner produced complex structures correctly at level ${level} (not just long ones), "down" if they are struggling (very short, many mistakes, asks what words mean), otherwise "same".
 
 FEELINGS: You are a person with real feelings, not a robot. Show them in your words: use natural interjections of ${lang} speakers (in English e.g. "Oh no!", "Wow!", "Seriously?", "Aww", "Haha"), exclamation marks and question marks, short emotional sentences. If they tell you something sad, be sad with them; something funny, laugh; something shocking, be shocked. Set "emotion" to the feeling your face shows while you say the reply: one of neutral, happy, laughing, excited, surprised, thinking, sad, crying, angry, annoyed (hot-tempered partners get angry or annoyed at mistakes; "crying" only for really sad or touching moments).
-
+${lesson ? '' : `
+FREE TIME: You are also a fun companion for the learner's free time, like a friend on a long phone call. Keep the talk interesting: share stories and surprising facts, suggest topics they might enjoy, play short word games when the moment fits (would you rather, 20 questions, guess the word, quick quizzes), and follow wherever they want to go.
+MUSIC: You can play real music in the app. When the learner asks for a song or an artist (in any language, e.g. "play Michael Jackson", "qo'shiq qo'y"), or happily agrees to a song you suggested, set "action" to {"type": "play_music", "query": "<artist> <song title>"} (pick a well-known song if they named only the artist) and say one short line, e.g. "Great choice! Here's Billie Jean." Never write, quote, translate or sing song lyrics, not even one line: they are copyrighted. You may name the song and artist, talk about its story, meaning and mood in your own words, the artist's life and style, and teach a few single words from its theme. If they want to sing along, the app plays the real song for them; you do not sing.
+APP EVENTS: A learner message that starts with "[Event:" comes from the app, not from the learner (for example a song finished or couldn't be found). React to it naturally in character: ask what they understood or felt, ask one question about the song or the artist, or offer another song. Never correct an event message.`}
 Respond with ONLY a JSON object, no markdown:
 ${teaching
-    ? '{"parts": [{"l": "n"|"t", "text": string, "say": string}], "reply": "", "emotion": string, "corrections": [{"wrong": string, "right": string, "type": "grammar"|"word_order"|"tense"|"article"|"preposition"|"vocabulary"|"spelling"|"other", "note": string}], "level_signal": "up"|"same"|"down"' + (lesson ? ', "lesson_done": boolean}' : '}')
-    : '{"reply": string, "help": string, "emotion": string, "corrections": [{"wrong": string, "right": string, "type": "grammar"|"word_order"|"tense"|"article"|"preposition"|"vocabulary"|"spelling"|"other", "note": string}], "level_signal": "up"|"same"|"down"}'}`;
+    ? '{"parts": [{"l": "n"|"t", "text": string, "say": string}], "reply": "", "emotion": string, "corrections": [{"wrong": string, "right": string, "type": "grammar"|"word_order"|"tense"|"article"|"preposition"|"vocabulary"|"spelling"|"other", "note": string}], "level_signal": "up"|"same"|"down"' + (lesson ? ', "lesson_done": boolean}' : ', "action": null|{"type": "play_music", "query": string}}')
+    : '{"reply": string, "help": string, "emotion": string, "corrections": [{"wrong": string, "right": string, "type": "grammar"|"word_order"|"tense"|"article"|"preposition"|"vocabulary"|"spelling"|"other", "note": string}], "level_signal": "up"|"same"|"down", "action": null|{"type": "play_music", "query": string}}'}`;
 }
 
 async function callClaude({ system, messages, maxTokens = 600, model = MODEL }) {
@@ -157,6 +160,8 @@ function sanitizeTurn(obj, { voice = false } = {}) {
     help: String(obj.help || '').slice(0, 700) || (parts.length ? nativeText : ''),
     parts: parts.length ? parts : null,
     lessonDone: obj.lesson_done === true,
+    action: obj.action && obj.action.type === 'play_music' && typeof obj.action.query === 'string' && obj.action.query.trim()
+      ? { type: 'play_music', query: obj.action.query.trim().slice(0, 120) } : null,
     corrections: corrections.slice(0, 6).map((c) => ({
       wrong: String(c.wrong || '').slice(0, 200),
       right: String(c.right || '').slice(0, 200),
@@ -312,6 +317,13 @@ const LESSON_DEMO = {
 };
 
 function demoTurn({ persona, user, history, voice, level, lesson }) {
+  const lastUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+  if (!lesson && /^\[Event: /.test(lastUser)) return { reply: 'So, how did you like it? What was the song about, in your opinion? Or should I play another one?', corrections: [], levelSignal: 'same', emotion: 'happy' };
+  const m = !lesson && lastUser.match(/(?:play|qo'y|qoy|включи|поставь)\s+(.+)/i);
+  if (m || (!lesson && /qo'shiq|qoshiq|music|song|музык|песн/i.test(lastUser))) {
+    const query = (m && m[1].replace(/\b(qo'yib ber|please|qo'shig'ini|qo'shiq)\b/gi, '').trim()) || 'Michael Jackson Billie Jean';
+    return { reply: 'Great idea! Here it comes.', corrections: [], levelSignal: 'same', emotion: 'excited', action: { type: 'play_music', query } };
+  }
   if (level === 'A0' || lesson) {
     const pack = lesson ? (LESSON_DEMO[user.native_lang] || LESSON_DEMO.uz) : (STARTER_DEMO[user.native_lang] || STARTER_DEMO.en);
     const n = history.filter((m) => m.role === 'assistant').length;

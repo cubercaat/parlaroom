@@ -885,3 +885,49 @@ body { overflow-x: clip; }
 .rec-row audio { height: 36px; }
 .consent { display: flex; gap: .6rem; align-items: flex-start; font-size: .92rem; line-height: 1.45; }
 .consent input { margin-top: .2rem; width: 18px; height: 18px; accent-color: var(--ink); }
+
+/* ---------------------------------------------------------------- call screen: calm, subtitle-style (like a voice call) */
+.vroom .vcenter { gap: 1rem; }
+.vroom .vcenter .sphere.is3d { width: 230px; height: 230px; }
+.vroom .vcenter .sphere.is3d .core { width: 168px; height: 168px; }
+.vstatus-row { display: flex; align-items: center; justify-content: center; gap: .6rem; flex-wrap: wrap; }
+.mic-lang { display: inline-flex; align-items: center; gap: .3rem; padding: .25rem .6rem; border-radius: 99px; border: 1px solid rgba(255, 255, 255, .22); background: transparent; color: #c3c6dc; font: 700 .75rem/1 var(--font-body); cursor: pointer; }
+.mic-lang svg { width: 12px; height: 12px; }
+.mic-lang.on { background: var(--sun); color: var(--ink); border-color: var(--sun); }
+.vroom .vtext { width: min(40rem, 100%); display: grid; gap: .7rem; text-align: center; }
+.vroom .caption { text-align: center; }
+.vroom .caption .nat { color: #e6e7f2; font-family: var(--font-body); font-weight: 500; font-size: 1.12rem; line-height: 1.5; }
+.vroom .caption .tgt { color: var(--sun); }
+.vroom .caption .say { display: block; margin-top: .25rem; font: 500 .92rem/1.4 var(--font-body); color: #a7aac4; letter-spacing: 0; }
+.vroom .caption .block { display: block; margin-bottom: .45rem; }
+.vroom .caption.me { text-align: center; font-size: 1.02rem; font-family: var(--font-body); font-weight: 500; opacity: .85; }
+.vroom .helper { margin: 0 auto; background: transparent; border: 0; padding: 0; text-align: center; color: #a7aac4; font-size: .95rem; }
+.fix-chip { justify-self: center; border: 1px solid rgba(255, 255, 255, .2); background: rgba(255, 255, 255, .06); color: #e6e7f2; border-radius: 99px; padding: .35rem .85rem; font: 600 .85rem/1.2 var(--font-body); cursor: pointer; }
+.fix-chip:hover { background: rgba(255, 255, 255, .12); }
+.vroom .vcontrols { gap: 1.4rem; }
+.sys-line { text-align: center; color: var(--ink-3); font-size: .82rem; margin: .2rem 0; }
+
+/* now playing */
+.now-playing { width: min(26rem, 100%); background: rgba(255, 255, 255, .07); border: 1px solid rgba(255, 255, 255, .12); border-radius: 18px; padding: .7rem; display: grid; gap: .6rem; }
+.np-video { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 12px; background: #000; }
+.np-row { display: flex; align-items: center; gap: .75rem; }
+.np-art { width: 52px; height: 52px; border-radius: 10px; object-fit: cover; flex: none; display: grid; place-items: center; background: rgba(255, 255, 255, .1); font-size: 1.4rem; }
+.np-meta { flex: 1; min-width: 0; display: grid; gap: .1rem; text-align: left; }
+.np-meta b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np-meta small { color: #a7aac4; }
+.np-bar { display: block; height: 4px; border-radius: 99px; background: rgba(255, 255, 255, .15); overflow: hidden; margin-top: .3rem; }
+.np-bar i { display: block; height: 100%; width: 0; background: var(--sun); transition: width .25s linear; }
+.np-btn { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--white); color: var(--ink); cursor: pointer; }
+.np-btn svg { width: 16px; height: 16px; }
+.sphere.music .ring { animation: ripple 1.8s var(--ease) infinite; }
+@media (max-width: 720px) {
+  .vroom .vcenter .sphere.is3d { width: 170px; height: 170px; } .vroom .vcenter .sphere.is3d .core { width: 124px; height: 124px; }
+  .vroom .caption .nat { font-size: 1.02rem; }
+}
+/* the call fills the screen; the transcript opens only on request */
+.vroom { grid-template-columns: minmax(0, 1fr); max-width: 920px; }
+.vroom .transcript { display: none; }
+@media (min-width: 1101px) {
+  .vroom.show-side { grid-template-columns: minmax(0, 1fr) 340px; max-width: 1180px; }
+  .vroom.show-side .transcript { display: grid; }
+}

@@ -255,11 +255,13 @@ route('POST', '/ai/sessions/:id/messages', async (b, { id: sid }) => {
   if (!text) throw new HttpError('empty_message');
   const voice = b.mode === 'voice';
   const persona = sessionPersona(s);
-  const um = { id: id(), session_id: s.id, role: 'user', content: text, mode: voice ? 'voice' : 'text', corrections: '[]', created_at: now() };
+  const isEvent = b.mode === 'event' && /^\[Event: /.test(text);
+  const um = { id: id(), session_id: s.id, role: 'user', content: text, mode: isEvent ? 'event' : voice ? 'voice' : 'text', corrections: '[]', created_at: now() };
   db.aiMessages.push(um);
   const history = db.aiMessages.filter((m) => m.session_id === s.id).map((m) => ({ role: m.role, content: m.role === 'assistant' && m.parts ? JSON.stringify({ parts: m.parts }) : m.content }));
   const turn = await chatTurn({ persona, user: u, level: s.current_level, history, voice, lesson: lessonFor(s.lesson) });
   if (s.lesson && turn.lessonDone && !db.lessonProgress.some((x) => x.user_id === u.id && x.code === s.lesson && x.lang === s.lang)) db.lessonProgress.push({ user_id: u.id, lang: s.lang, code: s.lesson });
+  if (isEvent) { turn.corrections = []; turn.levelSignal = 'same'; }
   um.corrections = J(turn.corrections);
   const am = { id: id(), session_id: s.id, role: 'assistant', content: turn.reply, help: turn.help, parts: turn.parts, mode: um.mode, corrections: '[]', created_at: now() };
   db.aiMessages.push(am);
@@ -268,8 +270,8 @@ route('POST', '/ai/sessions/:id/messages', async (b, { id: sid }) => {
   const sig = (levelSig.get(s.id) || []).concat(turn.levelSignal).slice(-4);
   levelSig.set(s.id, sig);
   if (sig.filter((x) => x === 'up').length >= 3) { const i = catalog.LEVEL_CODES.indexOf(s.current_level); s.current_level = catalog.LEVEL_CODES[Math.min(catalog.LEVEL_CODES.length - 1, i + 1)]; levelSig.set(s.id, []); }
-  logActivity(u.id, s.lang, voice ? { seconds: 30, messages: 1, speakSeconds: +b.speakSeconds || 4, spokenText: text } : { seconds: 30, messages: 1, text });
-  return { user: msgOut(um), assistant: msgOut(am), currentLevel: s.current_level, levelChanged: s.current_level !== prevLevel, emotion: turn.emotion || 'neutral', lessonDone: !!(s.lesson && turn.lessonDone) };
+  if (!isEvent) logActivity(u.id, s.lang, voice ? { seconds: 30, messages: 1, speakSeconds: +b.speakSeconds || 4, spokenText: text } : { seconds: 30, messages: 1, text });
+  return { user: msgOut(um), assistant: msgOut(am), currentLevel: s.current_level, levelChanged: s.current_level !== prevLevel, emotion: turn.emotion || 'neutral', lessonDone: !!(s.lesson && turn.lessonDone), action: turn.action || null };
 });
 route('POST', '/ai/sessions/:id/end', async (_b, { id: sid }) => {
   const u = need();
@@ -476,6 +478,17 @@ route('POST', '/plan/tasks/:idx/check', async (b, { idx }) => {
 route('POST', '/plan/tasks/:idx/done', (_b, { idx }) => { const u = need(); const p = activePlanP(u.id); setTask(p, +idx, { status: 'done' }); return { plan: planOutP(p, u) }; });
 route('GET', '/notifications', () => { const u = need(); const items = db.notifs.filter((n) => n.user_id === u.id).reverse().slice(0, 30).map((n) => ({ ...n, at: n.created_at })); return { items, unread: items.filter((n) => !n.read).length }; });
 route('POST', '/notifications/read', () => { const u = need(); db.notifs.forEach((n) => { if (n.user_id === u.id) n.read = 1; }); return { ok: true }; });
+// music: Apple's public iTunes search for 30-second previews (works only where the page may reach it)
+route('GET', '/music/search', async (_b, _p, q) => {
+  need();
+  const term = q && q.get ? q.get('q') : '';
+  try {
+    const r = await fetch(`https://itunes.apple.com/search?media=music&entity=song&limit=1&term=${encodeURIComponent(term)}`);
+    const it = (await r.json()).results?.[0];
+    if (it?.previewUrl) return { track: { source: 'preview', previewUrl: it.previewUrl, title: it.trackName, artist: it.artistName, artwork: (it.artworkUrl100 || '').replace('100x100', '300x300') } };
+  } catch { /* blocked in this preview */ }
+  return { track: null };
+});
 route('GET', '/push/key', () => ({ key: null }));
 route('GET', '/voices', () => ({ enabled: false, voices: [] }));
 route('GET', '/voices/consent', () => ({ text: '', lang: 'uz' }));
