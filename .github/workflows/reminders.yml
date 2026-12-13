@@ -1,0 +1,21 @@
+# Sends the daily study reminders. Runs every 15 minutes and also wakes the server if the free host put it to sleep.
+# Set two repository secrets (Settings -> Secrets and variables -> Actions):
+#   APP_URL  = https://your-app.onrender.com
+#   CRON_KEY = the same value as CRON_KEY on the server
+name: Study reminders
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call the reminder endpoint
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_KEY: ${{ secrets.CRON_KEY }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_KEY" ]; then echo "APP_URL or CRON_KEY secret is not set"; exit 0; fi
+          curl -fsS --retry 3 --retry-delay 20 --max-time 90 -H "x-cron-key: $CRON_KEY" "$APP_URL/api/cron/reminders"

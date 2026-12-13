@@ -1,0 +1,26 @@
+{
+  "name": "parlaroom",
+  "version": "0.1.0",
+  "description": "Speaking practice: AI partners, 1-on-1 and group rooms",
+  "main": "server/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node --no-warnings server/index.js",
+    "dev": "node --no-warnings --watch server/index.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^5.1.0",
+    "socket.io": "^4.8.1",
+    "web-push": "^4.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "optionalDependencies": {
+    "libsql": "^0.5.29"
+  }
+}
