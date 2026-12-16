@@ -283,16 +283,18 @@ route('POST', '/ai/sessions/:id/end', async (_b, { id: sid }) => {
   if (!userTurns) report = { empty: true, score: 0 };
   else {
     const native = catalog.langByCode(u.native_lang)?.name.en || 'English';
-    const raw = await askClaude(`You are a language coach. Review this practice conversation in ${catalog.langByCode(s.lang).name.en}. Write explanations in ${native}. Respond with ONLY JSON: {"summary": string (2 sentences), "strengths": [string] (max 3), "focus": [string] (max 3), "new_words": [{"word": string, "translation": string}] (max 6, translation into ${native}), "score": integer 0-100}`,
+    const raw = await askClaude(`You are a language coach. Review this practice conversation in ${catalog.langByCode(s.lang).name.en}. Write explanations in ${native}. Respond with ONLY JSON: {"summary": string (2 sentences), "strengths": [string] (max 3), "focus": [string] (max 3), "new_words": [{"word": string, "translation": string}] (max 6, translation into ${native}), "score": integer 0-100, "remember": [string] (max 5 short facts in English the partner learned about the learner's life, plans and likes; nothing sensitive)}`,
       [{ role: 'user', content: transcript.map((m) => `${m.role === 'user' ? 'Learner' : 'Partner'}: ${m.content}`).join('\n') }]);
     let obj = null;
     try { obj = raw && ai.parseJson(raw); } catch { obj = null; }
-    report = obj ? { summary: String(obj.summary || ''), strengths: (obj.strengths || []).slice(0, 3), focus: (obj.focus || []).slice(0, 3), newWords: (obj.new_words || []).slice(0, 6), score: Math.max(0, Math.min(100, +obj.score || 0)) }
+    report = obj ? { summary: String(obj.summary || ''), strengths: (obj.strengths || []).slice(0, 3), focus: (obj.focus || []).slice(0, 3), newWords: (obj.new_words || []).slice(0, 6), score: Math.max(0, Math.min(100, +obj.score || 0)), remember: (obj.remember || []).slice(0, 5).map(String) }
       : await ai.sessionReport({ persona: sessionPersona(s), user: u, transcript, mistakes });
   }
   report.mistakes = mistakes.map((m) => ({ type: m.type, wrong: m.wrong, right: m.right_text }));
   Object.assign(report, { messages: userTurns, minutes: Math.max(1, Math.round((now() - s.started_at) / 60000)), levelStart: s.level, levelEnd: s.current_level });
   s.ended_at = now(); s.report = J(report);
+  const sp = sessionPersona(s);
+  if (sp && report.remember?.length) sp.memory = ai.mergeMemory(sp.memory, report.remember);
   return { report };
 });
 

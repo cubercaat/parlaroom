@@ -6,6 +6,7 @@ const catalog = require('./catalog');
 const planLib = require('./plan');
 const notifier = require('./notify');
 const voices = require('./voiceclone');
+const speech = require('./speech');
 
 const router = express.Router();
 const BRAND = process.env.BRAND_NAME || 'Parlaroom';
@@ -52,6 +53,8 @@ router.get('/config', (_req, res) => {
     styles: catalog.CHAT_STYLES,
     presets: catalog.PERSONA_PRESETS,
     voiceClone: voices.enabled(),
+    stt: speech.sttEnabled(),
+    tts: speech.ttsEnabled(),
     push: !!notifier.publicKey(),
   });
 });
@@ -363,6 +366,7 @@ router.post('/ai/sessions/:id/end', auth.requireUser, wrap(async (req, res) => {
   report.levelStart = s.level;
   report.levelEnd = s.current_level;
   run('UPDATE ai_sessions SET ended_at = ?, report = ? WHERE id = ?', now(), JSON.stringify(report), s.id);
+  if (report.remember?.length) run('UPDATE personas SET memory = ? WHERE id = ?', ai.mergeMemory(persona.memory, report.remember), persona.id);
   // a level reached during a real conversation becomes the learner's level, so the next session starts there
   if (userTurns >= 4 && s.current_level !== s.level && req.user.learning_lang === s.lang && req.user.level === s.level) {
     run('UPDATE users SET level = ? WHERE id = ?', s.current_level, req.user.id);
@@ -590,6 +594,58 @@ router.get('/exams', auth.requireUser, (req, res) => {
   res.json({ exams: all('SELECT id, lang, level, result, created_at AS at FROM exams WHERE user_id = ? ORDER BY id DESC LIMIT 20', req.user.id).map((e) => ({ ...e, result: JSON.parse(e.result) })) });
 });
 
+
+// ---------------------------------------------------------------- server speech: transcription and natural voices
+const STT_DAILY = parseInt(process.env.STT_DAILY_SECONDS || '3600', 10);
+// one utterance of the live call (16 kHz WAV) -> text
+router.post('/stt', auth.requireUser, wrap(async (req, res) => {
+  if (!speech.sttEnabled()) return bad(res, 'voice_unavailable', 503);
+  const wav = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const secs = voices.wavSeconds(wav);
+  if (secs < 0.3 || secs > 45) return bad(res, 'voice_sample_length');
+  const day = today();
+  const u = one('SELECT stt_day, stt_secs FROM users WHERE id = ?', req.user.id);
+  const used = u.stt_day === day ? u.stt_secs : 0;
+  if (!req.user.is_admin && used + secs > STT_DAILY) return bad(res, 'daily_limit', 429);
+  const lang = catalog.isLearnable(req.query.lang) ? req.query.lang : null;
+  // beginners mix languages: let the model detect the language then
+  const mixed = req.query.mixed === '1';
+  try {
+    const text = await speech.transcribe(wav, { lang: mixed ? null : lang, prompt: str(req.query.context, 300) });
+    run('UPDATE users SET stt_day = ?, stt_secs = ? WHERE id = ?', day, Math.round(used + secs), req.user.id);
+    // Whisper sometimes "hears" these in silence
+    const junk = /^(thanks? for watching|thank you\.?|bye\.?|you|\.+|продолжение следует\.*|субтитры.*)$/i.test(text);
+    res.json({ text: junk ? '' : text });
+  } catch (err) {
+    console.error('[stt]', err.message);
+    bad(res, 'voice_unavailable', 502);
+  }
+}));
+
+// the partner's line in a natural, emotional voice -> MP3
+const sayCache = new Map();
+router.post('/tts/say', auth.requireUser, wrap(async (req, res) => {
+  if (!speech.ttsEnabled()) return bad(res, 'voice_unavailable', 503);
+  const text = str(req.body.text, 600);
+  if (!text) return bad(res, 'empty_message');
+  const lang = catalog.isLearnable(req.body.lang) ? req.body.lang : 'en';
+  const gender = req.body.gender === 'male' ? 'male' : 'female';
+  const emotion = /^[a-z]{3,12}$/.test(req.body.emotion || '') ? req.body.emotion : 'neutral';
+  const key = `${speech.pickVoice(gender, req.body.voiceKey)}|${lang}|${emotion}|${req.body.slow ? 1 : 0}|${text}`;
+  let audio = sayCache.get(key);
+  if (!audio) {
+    const day = today();
+    const u = one('SELECT tts_day, tts_chars FROM users WHERE id = ?', req.user.id);
+    const used = u.tts_day === day ? u.tts_chars : 0;
+    if (!req.user.is_admin && used + text.length > TTS_DAILY * 5) return bad(res, 'daily_limit', 429);
+    try { audio = await speech.synthesize(text, { lang, gender, emotion, voiceKey: str(req.body.voiceKey, 60), slow: !!req.body.slow }); }
+    catch (err) { console.error('[tts say]', err.message); return bad(res, 'voice_unavailable', 502); }
+    run('UPDATE users SET tts_day = ?, tts_chars = ? WHERE id = ?', day, used + text.length, req.user.id);
+    sayCache.set(key, audio);
+    if (sayCache.size > 400) sayCache.delete(sayCache.keys().next().value);
+  }
+  res.set('Content-Type', 'audio/mpeg').set('Cache-Control', 'private, max-age=86400').send(audio);
+}));
 
 // ---------------------------------------------------------------- music the partner can play
 // Full songs through YouTube when YOUTUBE_API_KEY is set; otherwise 30-second previews from Apple's public iTunes search.

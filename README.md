@@ -40,6 +40,12 @@ Foydalanuvchi uch xil usulda ovoz bilan gaplashadi: AI suhbatdosh bilan, bitta t
 - Interfeys 3 tilda: ingliz, o'zbek, rus. O'rganish uchun 11 ta til bor: ingliz, rus, xitoy, koreys, nemis, turk, yapon, arab, fransuz, ispan, o'zbek.
 - Mobilga mos dizayn.
 
+**Telefon qo'ng'irog'idek suhbat**
+- Mikrofon bir marta bosiladi va qo'ng'iroq tugaguncha ochiq turadi. Sayt gapingiz tugaganini o'zi sezadi (pauza), gapni serverda matnga aylantiradi, suhbatdosh javob beradi va yana eshitadi. Hech narsa bosish shart emas.
+- Suhbatdosh tabiiy, his-tuyg'uli ovozda gapiradi (kulgi, hayrat, xafalik ovozda seziladi).
+- Buning uchun `OPENAI_API_KEY` kerak (yoki faqat eshitish uchun bepul Groq: `STT_API_URL`, `STT_API_KEY`). Kalit bo'lmasa, brauzerning o'z ovozi va mikrofoni ishlatiladi.
+- Suhbatdosh oldingi suhbatlarda aytganlaringizni eslab qoladi va keyingi safar so'raydi ("Imtihoning qanday o'tdi?").
+
 **Bo'sh vaqtda suhbat va musiqa**
 - AI suhbatdosh telefon qo'ng'irog'idek gaplashadi: bir marta bosiladi, keyin navbatma-navbat davom etadi. Ekranda faqat hozir aytilayotgan gap subtitr bo'lib chiqadi.
 - "Michael Jackson qo'yib ber" desangiz, qo'shiqni qo'yadi (kalitsiz 30 soniyalik iTunes preview, `YOUTUBE_API_KEY` bilan YouTube'dan to'liq qo'shiq). Qo'shiq tugagach, u haqida savol beradi yoki boshqasini taklif qiladi. Qo'shiq matnini AI yozmaydi va aytmaydi (mualliflik huquqi).

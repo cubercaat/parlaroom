@@ -112,29 +112,42 @@ export function pickVoice(lang, gender) {
 const hostVoice = (gender, key = '') => { const set = gender === 'male' ? ['rounded', 'buttery'] : ['airy', 'glassy']; let n = 0; for (const c of String(key)) n += c.charCodeAt(0); return set[n % 2]; };
 
 // A cloned voice (server TTS, MP3). Falls back to the normal voice if the server can't speak it.
+// Server voices: a cloned voice (/api/tts) or the natural, emotional voice (/api/tts/say).
+let serverVoice = false;
+export function configureVoice(cfg) { serverVoice = !!cfg?.tts && !window.__DEMO__; }
+export const hasServerVoice = () => serverVoice;
+
+// One shared audio element: unlocked by the tap that starts a call, so phones let it play later replies too.
+const player = typeof Audio !== 'undefined' ? new Audio() : null;
 let clonedAudio = null;
+const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+export function unlockAudio() { if (!player) return; try { player.src = SILENCE; player.play().catch(() => {}); } catch { /* fine */ } }
 function speakCloned(text, opts) {
   const { lang, cloneVoiceId, onStart, onWord, onEnd } = opts;
+  const url = cloneVoiceId ? '/api/tts' : '/api/tts/say';
+  const payload = cloneVoiceId ? { text, voiceId: cloneVoiceId, lang }
+    : { text, lang, gender: opts.gender, emotion: opts.emotion, voiceKey: opts.voiceKey, slow: ['A0', 'A1'].includes(opts.level) };
   let done = false; let timer = 0; let cancelled = false; let fallback = null;
   const finish = () => { if (!done) { done = true; clearInterval(timer); onWord?.(9999); onEnd?.(); } };
   const total = text.split(/\s+/).length;
-  fetch('/api/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ text, voiceId: cloneVoiceId, lang }) })
+  fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(payload) })
     .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.blob(); })
     .then((blob) => {
       if (cancelled) return;
-      const a = new Audio(URL.createObjectURL(blob));
+      const a = player || new Audio();
       clonedAudio = a;
       a.onloadedmetadata = () => { let i = 0; const step = Math.max(150, (a.duration * 1000) / total); timer = setInterval(() => { onWord?.(i++); if (i > total) clearInterval(timer); }, step); };
       a.onplay = () => onStart?.();
       a.onended = finish; a.onerror = finish;
-      a.play().catch(finish);
+      a.src = URL.createObjectURL(blob);
+      a.play().catch(() => { if (!cancelled && !done) { done = true; clearInterval(timer); fallback = speak(text, { ...opts, cloneVoiceId: null, noServer: true }); } });
     })
-    .catch(() => { if (!cancelled) fallback = speak(text, { ...opts, cloneVoiceId: null }); });
+    .catch(() => { if (!cancelled) { done = true; fallback = speak(text, { ...opts, cloneVoiceId: null, noServer: true }); } });
   return { cancel() { cancelled = true; clonedAudio?.pause(); fallback?.cancel(); finish(); } };
 }
 
-export function speak(text, { lang, gender, level, emotion = 'neutral', onStart, onWord, onEnd, cloneVoiceId = null } = {}) {
-  if (cloneVoiceId && text) return speakCloned(text, arguments[1]);
+export function speak(text, { lang, gender, level, emotion = 'neutral', onStart, onWord, onEnd, cloneVoiceId = null, noServer = false } = {}) {
+  if ((cloneVoiceId || (serverVoice && !noServer)) && text) return speakCloned(text, arguments[1]);
   // delivery follows the feeling: slower and lower when sad, quicker and brighter when excited
   const feel = { sad: [0.86, 0.92], crying: [0.82, 0.9], happy: [1.04, 1.06], excited: [1.1, 1.1], laughing: [1.06, 1.08], surprised: [1.05, 1.12], angry: [1.08, 0.96], annoyed: [1.02, 0.97], thinking: [0.94, 1] }[emotion] || [1, 1];
   if (!text) { onEnd?.(); return { cancel() {} }; }
@@ -225,4 +238,91 @@ export function matchScore(expected, said) {
     }
   }
   return Math.max(0, Math.round(100 * (1 - d[a.length][b.length] / Math.max(a.length, b.length))));
+}
+
+
+// ---------------------------------------------------------------- live call microphone
+// The microphone opens once per call (one tap, one permission) and stays open, like a phone call.
+// A simple voice-activity detector cuts the stream into utterances; each one is handed over as a
+// 16 kHz WAV for server transcription. While the partner talks, the mic is paused (no echo).
+export class CallMic {
+  constructor({ onSpeechStart, onUtterance, onLevel, silenceMs = 1200 } = {}) {
+    Object.assign(this, { onSpeechStart, onUtterance, onLevel, silenceMs });
+    this.paused = true; this.speaking = false; this.chunks = []; this.pre = []; this.noise = 0.008; this.above = 0; this.quietMs = 0; this.spokenMs = 0;
+  }
+
+  async open() {
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    this.ctx = new Ctx();
+    if (this.ctx.state === 'suspended') await this.ctx.resume();
+    this.rate = this.ctx.sampleRate;
+    const src = this.ctx.createMediaStreamSource(this.stream);
+    const size = 2048;
+    this.frameMs = (size / this.rate) * 1000;
+    this.proc = this.ctx.createScriptProcessor(size, 1, 1);
+    this.proc.onaudioprocess = (e) => this.frame(e.inputBuffer.getChannelData(0));
+    const mute = this.ctx.createGain(); mute.gain.value = 0; // processing needs a path to the output; keep it silent
+    src.connect(this.proc); this.proc.connect(mute); mute.connect(this.ctx.destination);
+  }
+
+  frame(data) {
+    let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+    const rms = Math.sqrt(sum / data.length);
+    this.onLevel?.(this.paused ? 0 : Math.min(1, rms * 9));
+    if (this.paused) { this.noise = this.noise * 0.97 + Math.min(rms, 0.05) * 0.03; return; }
+    const threshold = Math.max(0.012, this.noise * 3.2);
+    const copy = new Float32Array(data);
+    if (!this.speaking) {
+      this.pre.push(copy); if (this.pre.length > Math.ceil(400 / this.frameMs)) this.pre.shift(); // 0.4 s before the first word
+      if (rms > threshold) { this.above++; } else { this.above = 0; this.noise = this.noise * 0.95 + rms * 0.05; }
+      if (this.above >= 2) { // ~80 ms of voice: an utterance starts
+        this.speaking = true; this.chunks = [...this.pre]; this.pre = []; this.quietMs = 0; this.spokenMs = 0;
+        this.onSpeechStart?.();
+      }
+      return;
+    }
+    this.chunks.push(copy);
+    this.spokenMs += this.frameMs;
+    this.quietMs = rms > threshold * 0.8 ? 0 : this.quietMs + this.frameMs;
+    if (this.quietMs >= this.silenceMs || this.spokenMs > 30000) this.finish();
+  }
+
+  // end the current utterance now (the learner tapped "done")
+  finish() {
+    if (!this.speaking) return;
+    this.speaking = false; this.above = 0;
+    const chunks = this.chunks; this.chunks = [];
+    const voicedMs = this.spokenMs - this.quietMs;
+    if (voicedMs < 250) return; // a cough or a click
+    this.paused = true;
+    this.onUtterance?.(encodeWav(chunks, this.rate, 16000), Math.round(voicedMs / 100) / 10);
+  }
+
+  resume() { this.paused = false; this.speaking = false; this.pre = []; this.above = 0; }
+  pause() { this.paused = true; this.speaking = false; this.chunks = []; }
+  close() {
+    this.pause();
+    try { this.proc?.disconnect(); } catch { /* already closed */ }
+    this.stream?.getTracks().forEach((tr) => tr.stop());
+    this.ctx?.close?.();
+  }
+}
+
+function encodeWav(chunks, from, to) {
+  const len = chunks.reduce((n, c) => n + c.length, 0);
+  const all = new Float32Array(len); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = from / to; const n = Math.floor(len / ratio);
+  const view = new DataView(new ArrayBuffer(44 + n * 2));
+  const w = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+  w(0, 'RIFF'); view.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, to, true);
+  view.setUint32(28, to * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); w(36, 'data'); view.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { // average the samples that fall into each output sample (cheap low-pass)
+    const a = Math.floor(i * ratio); const b = Math.min(len, Math.floor((i + 1) * ratio));
+    let sum = 0; for (let j = a; j < b; j++) sum += all[j];
+    const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a)));
+    view.setInt16(44 + i * 2, v * 0x7fff, true);
+  }
+  return new Blob([view.buffer], { type: 'audio/wav' });
 }

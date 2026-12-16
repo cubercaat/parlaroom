@@ -4,7 +4,7 @@ import { t, L } from '../i18n.js';
 import { get, post } from '../api.js';
 import { h, icon, personaAvatar, toast, errorText, clock, faceOf, faceSrcOf } from '../ui.js';
 import { tappableText, fixCards, scrollToEnd } from './chatkit.js';
-import { canListen, canSpeak, canSpeakLang, listen, speak, stopSpeaking, micMeter, usesHostDictation } from '../voice.js';
+import { canListen, canSpeak, canSpeakLang, listen, speak, stopSpeaking, micMeter, usesHostDictation, CallMic, configureVoice, unlockAudio } from '../voice.js';
 import { startLesson } from './lessons.js';
 
 const LEVELS = ['A0', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
@@ -61,7 +61,12 @@ export default async function aiChat({ params, onLeave }) {
     return page;
   }
 
-  const voiceOK = canListen();
+  configureVoice(state.config);
+  // Phone-call mode: the mic opens once and the server transcribes each utterance. Works the same on
+  // phones and desktops; without a server STT key the browser's own recognition is used instead.
+  const serverStt = !!state.config.stt && !window.__DEMO__ && !!navigator.mediaDevices?.getUserMedia && !!(window.AudioContext || window.webkitAudioContext);
+  const voiceOK = serverStt || canListen();
+  let callMic = null;
   let inCall = false;      // one tap starts a phone-call style conversation; it keeps going until hang-up
   let needTap = false;     // host dictation can only start from a tap: then we ask for one tap per turn
   let silentTurns = 0;
@@ -324,10 +329,47 @@ export default async function aiChat({ params, onLeave }) {
     });
   }
 
+  async function startCallMic() {
+    if (!callMic) {
+      callMic = new CallMic({
+        onLevel: (lv) => { if (mode === 'listening') { sphere.style.setProperty('--level', lv * 0.6); micBtn.style.setProperty('--level', lv); } },
+        onSpeechStart: () => { if (mode === 'listening') status.textContent = t('voice.hearing'); },
+        onUtterance: (wav, secs) => transcribeAndSend(wav, secs),
+      });
+      try { await callMic.open(); } catch { callMic = null; inCall = false; setMode('idle', t('voice.nomic')); return; }
+    }
+    if (!alive || !inCall) return;
+    callMic.silenceMs = level === 'A0' || session.lesson ? 2000 : ['A1', 'A2'].includes(level) ? 1500 : 1050;
+    setMode('listening');
+    callMic.resume();
+  }
+
+  async function transcribeAndSend(wav, secs) {
+    sphere.style.setProperty('--level', 0); micBtn.style.setProperty('--level', 0);
+    setMode('thinking', t('voice.understanding'));
+    let text = '';
+    try {
+      const mixed = level === 'A0' || session.lesson || micLang !== lang;
+      const q = new URLSearchParams({ lang, mixed: mixed ? '1' : '0', context: (lastLine?.content || '').slice(0, 200) });
+      const r = await fetch(`/api/stt?${q}`, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, credentials: 'same-origin', body: wav });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw Object.assign(new Error(j.error || 'stt'), { code: j.error });
+      text = (j.text || '').trim();
+    } catch (ex) {
+      if (!alive) return;
+      if (ex.code === 'daily_limit') { inCall = false; callMic?.close(); callMic = null; setMode('idle', errorText(ex)); return; }
+      toast(t('voice.retry'), 'error');
+    }
+    if (!alive) return;
+    if (!text) { mode = 'idle'; if (inCall) startCallMic(); else setMode('idle'); return; }
+    send(text, 'voice', secs);
+  }
+
   async function startListening({ auto = false } = {}) {
     if (mode === 'listening' || !voiceOK) return;
     speech?.cancel(); stopSpeaking();
     meCaption.textContent = '';
+    if (serverStt) { inCall = true; startCallMic(); return; }
     needTap = false;
     setMode('listening');
     let finalText = ''; let seconds = 0;
@@ -398,7 +440,8 @@ export default async function aiChat({ params, onLeave }) {
   }
 
   micBtn.onclick = () => {
-    if (mode === 'listening') { rec?.stop(); return; } // "I'm done" for this turn
+    unlockAudio(); // the first tap lets the phone play the partner's voice for the rest of the call
+    if (mode === 'listening') { if (serverStt) callMic?.finish(); else rec?.stop(); return; } // "I'm done" for this turn
     if (mode === 'music') { nowPlaying.querySelector('.np-stop')?.click(); return; } // stop the song and talk about it
     if (mode === 'speaking') speech?.cancel();          // interrupt the partner
     inCall = true;
@@ -406,6 +449,7 @@ export default async function aiChat({ params, onLeave }) {
   };
   hangBtn.onclick = () => {
     inCall = false; needTap = false;
+    callMic?.close(); callMic = null;
     rec?.abort(); speech?.cancel(); stopSpeaking(); stopMusic();
     setMode('idle', t('voice.call.ended'));
   };
@@ -429,7 +473,7 @@ export default async function aiChat({ params, onLeave }) {
 
   async function endSession() {
     alive = false; inCall = false;
-    rec?.abort(); meter?.stop(); speech?.cancel(); stopSpeaking(); stopMusic();
+    rec?.abort(); meter?.stop(); speech?.cancel(); stopSpeaking(); stopMusic(); callMic?.close(); callMic = null;
     endBtn.disabled = true;
     setMode('thinking', t('chat.ending'));
     try {
@@ -456,7 +500,7 @@ export default async function aiChat({ params, onLeave }) {
     h('aside', { class: 'transcript' },
       h('header', null, h('h4', null, t('voice.transcript')), h('button', { class: 'btn btn-quiet btn-sm', onclick: () => room.classList.remove('show-side') }, '×')),
       thread));
-  const showLang = voiceOK && native !== lang && (session.lesson || ['A0', 'A1', 'A2'].includes(level));
+  const showLang = voiceOK && !serverStt && native !== lang && (session.lesson || ['A0', 'A1', 'A2'].includes(level));
   vcenter.append(...[sphere, h('div', { class: 'vstatus-row' }, status, showLang ? langBtn : null),
     voiceOK ? null : h('p', { class: 'unsupported' }, t(window.__DEMO__ ? 'voice.preview' : 'voice.unsupported')),
     nowPlaying,
@@ -464,7 +508,7 @@ export default async function aiChat({ params, onLeave }) {
   sideBtn.onclick = () => room.classList.toggle('show-side');
   page.append(room);
 
-  onLeave(() => { alive = false; inCall = false; clearTimeout(emoTimer); cancelAnimationFrame(pulseRaf); face?.destroy(); rec?.abort(); meter?.stop(); speech?.cancel(); stopSpeaking(); stopMusic(); });
+  onLeave(() => { callMic?.close(); callMic = null; alive = false; inCall = false; clearTimeout(emoTimer); cancelAnimationFrame(pulseRaf); face?.destroy(); rec?.abort(); meter?.stop(); speech?.cancel(); stopSpeaking(); stopMusic(); });
 
   // Opening line: show and speak the partner's last message
   const lastAi = [...messages].reverse().find((m) => m.role === 'assistant');

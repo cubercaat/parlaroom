@@ -44,7 +44,8 @@ app.use((_req, res, next) => {
 // small JSON everywhere; larger bodies only where a voice sample or a notebook photo is uploaded
 const jsonSmall = express.json({ limit: '32kb' });
 const jsonLarge = express.json({ limit: '6mb' });
-app.use((req, res, next) => (/^\/api\/(voices$|plan\/tasks\/\d+\/check$)/.test(req.path) ? jsonLarge : jsonSmall)(req, res, next));
+const rawAudio = express.raw({ type: () => true, limit: '4mb' });
+app.use((req, res, next) => (req.path === '/api/stt' ? rawAudio : /^\/api\/(voices$|plan\/tasks\/\d+\/check$)/.test(req.path) ? jsonLarge : jsonSmall)(req, res, next));
 app.use(cookieParser());
 app.use(attachUser);
 

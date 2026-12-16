@@ -95,6 +95,8 @@ BOUNDARIES: This is a friendly language-exchange chat between adults. No flirtin
 CORRECTIONS: Check only the learner's LAST message for ${lang} mistakes. ${correction} ${teaching ? `In teaching mode explain the mistake kindly in a ${native} part and give the correct ${lang} version to repeat.` : 'When your reply reacts to a mistake, do it the way a friend would: say their idea back correctly inside your answer ("Oh, you went to the cinema yesterday? Nice!"); never explain grammar in the reply, the correction card does that.'} Each correction: the wrong fragment exactly as written, the corrected fragment, a type, and a short note in ${native} explaining the rule (max 20 words).
 DIFFICULTY: Set "level_signal" to "up" only if the learner produced complex structures correctly at level ${level} (not just long ones), "down" if they are struggling (very short, many mistakes, asks what words mean), otherwise "same".
 
+${lesson ? '' : `VIBE: Be great company, the kind of friend people call just to chat. Be warm, upbeat and playful: light jokes, gentle teasing, playful exaggeration, laughing at your own small disasters, genuine enthusiasm about their stuff. Have opinions and little stories of your own (a funny thing that happened this week, a food you can't stand, a show you're obsessed with) and share them. Notice details they mention and come back to them later. Many learners don't love studying ${lang}: never make it feel like a lesson. Celebrate effort ("Hey, that was a long sentence!"), keep the pressure low, and if they seem bored, switch to something fun: a game, a weird question, music.`}
+${persona.memory ? `WHAT YOU REMEMBER about ${user.name} from earlier chats (bring one up naturally when it fits, e.g. ask how something went; never list them): ${persona.memory}` : ''}
 FEELINGS: You are a person with real feelings, not a robot. Show them in your words: use natural interjections of ${lang} speakers (in English e.g. "Oh no!", "Wow!", "Seriously?", "Aww", "Haha"), exclamation marks and question marks, short emotional sentences. If they tell you something sad, be sad with them; something funny, laugh; something shocking, be shocked. Set "emotion" to the feeling your face shows while you say the reply: one of neutral, happy, laughing, excited, surprised, thinking, sad, crying, angry, annoyed (hot-tempered partners get angry or annoyed at mistakes; "crying" only for really sad or touching moments).
 ${lesson ? '' : `
 FREE TIME: You are also a fun companion for the learner's free time, like a friend on a long phone call. Keep the talk interesting: share stories and surprising facts, suggest topics they might enjoy, play short word games when the moment fits (would you rather, 20 questions, guess the word, quick quizzes), and follow wherever they want to go.
@@ -207,7 +209,7 @@ async function sessionReport({ persona, user, transcript, mistakes }) {
   const native = langName(user.native_lang || 'en');
   const system = `You are a language coach. Review a practice chat in ${langName(persona.lang)} between a learner and their partner.
 Write all explanations in ${native}. Respond with ONLY JSON:
-{"summary": string (2 sentences), "strengths": [string] (max 3), "focus": [string] (max 3, concrete things to practise), "new_words": [{"word": string, "translation": string}] (max 8 useful words the partner used that a ${persona.lang} learner at this level should learn, translation into ${native}), "score": integer 0-100 (fluency and accuracy in this chat), "level_estimate": "A1"|"A2"|"B1"|"B2"|"C1"|"C2"}`;
+{"summary": string (2 sentences), "strengths": [string] (max 3), "focus": [string] (max 3, concrete things to practise), "new_words": [{"word": string, "translation": string}] (max 8 useful words the partner used that a ${persona.lang} learner at this level should learn, translation into ${native}), "score": integer 0-100 (fluency and accuracy in this chat), "level_estimate": "A1"|"A2"|"B1"|"B2"|"C1"|"C2", "remember": [string] (max 5 short facts in English that the partner learned about the learner's life, plans, likes and dislikes in THIS chat, e.g. "has a job interview on Friday", "loves Michael Jackson"; only things the learner said; no sensitive details like health, money or relationships)}`;
   const text = transcript.map((m) => `${m.role === 'user' ? 'Learner' : 'Partner'}: ${m.content}`).join('\n').slice(-12000);
   const errs = mistakes.map((m) => `${m.wrong} -> ${m.right_text} (${m.type})`).join('\n').slice(0, 3000);
   const raw = await callClaude({
@@ -222,7 +224,16 @@ Write all explanations in ${native}. Respond with ONLY JSON:
     newWords: (obj.new_words || []).slice(0, 8).map((w) => ({ word: String(w.word), translation: String(w.translation) })),
     score: Math.max(0, Math.min(100, parseInt(obj.score, 10) || 0)),
     levelEstimate: LEVEL_CODES.includes(obj.level_estimate) ? obj.level_estimate : null,
+    remember: (Array.isArray(obj.remember) ? obj.remember : []).slice(0, 5).map((x) => String(x).slice(0, 120)).filter(Boolean),
   };
+}
+
+// Keep a short rolling memory per partner: newest facts first, no duplicates, bounded size.
+function mergeMemory(old, facts) {
+  const list = [...(facts || []), ...String(old || '').split(' | ')].map((x) => x.trim()).filter(Boolean);
+  const seen = new Set(); const out = [];
+  for (const f of list) { const k = f.toLowerCase(); if (seen.has(k)) continue; seen.add(k); out.push(f); if (out.length >= 15) break; }
+  return out.join(' | ').slice(0, 1500);
 }
 
 const ICEBREAKERS = {
@@ -320,8 +331,8 @@ function demoTurn({ persona, user, history, voice, level, lesson }) {
   const lastUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
   if (!lesson && /^\[Event: /.test(lastUser)) return { reply: 'So, how did you like it? What was the song about, in your opinion? Or should I play another one?', corrections: [], levelSignal: 'same', emotion: 'happy' };
   const m = !lesson && lastUser.match(/(?:play|qo'y|qoy|включи|поставь)\s+(.+)/i);
-  if (m || (!lesson && /qo'shiq|qoshiq|music|song|музык|песн/i.test(lastUser))) {
-    const query = (m && m[1].replace(/\b(qo'yib ber|please|qo'shig'ini|qo'shiq)\b/gi, '').trim()) || 'Michael Jackson Billie Jean';
+  if (m) {
+    const query = m[1].replace(/\b(qo'yib ber|please|qo'shig'ini|qo'shiq)\b/gi, '').trim() || 'Michael Jackson Billie Jean';
     return { reply: 'Great idea! Here it comes.', corrections: [], levelSignal: 'same', emotion: 'excited', action: { type: 'play_music', query } };
   }
   if (level === 'A0' || lesson) {
@@ -369,4 +380,4 @@ function demoReport({ transcript, mistakes }) {
   };
 }
 
-module.exports = { callClaude, REPORT_MODEL, DEMO_LINES, chatTurn, translateWord, sessionReport, icebreaker, DEMO, MODEL, buildSystemPrompt, parseJson, sanitizeTurn, extractReply, demoTurn };
+module.exports = { mergeMemory, callClaude, REPORT_MODEL, DEMO_LINES, chatTurn, translateWord, sessionReport, icebreaker, DEMO, MODEL, buildSystemPrompt, parseJson, sanitizeTurn, extractReply, demoTurn };

@@ -258,9 +258,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS voices (
   created_at INTEGER NOT NULL
 )`);
 addColumn('personas', 'voice_id', 'INTEGER');
+addColumn('personas', 'memory', 'TEXT');
 addColumn('users', 'tier', "TEXT DEFAULT 'free'");
 addColumn('users', 'tts_day', 'TEXT');
 addColumn('users', 'tts_chars', 'INTEGER DEFAULT 0');
+addColumn('users', 'stt_day', 'TEXT');
+addColumn('users', 'stt_secs', 'INTEGER DEFAULT 0');
 db.exec(`CREATE TABLE IF NOT EXISTS lesson_progress (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   lang TEXT NOT NULL,
