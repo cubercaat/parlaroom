@@ -931,3 +931,7 @@ body { overflow-x: clip; }
   .vroom.show-side { grid-template-columns: minmax(0, 1fr) 340px; max-width: 1180px; }
   .vroom.show-side .transcript { display: grid; }
 }
+@media (max-width: 520px) { .pd-stats { gap: .4rem; } .pd-stats > div { padding: .6rem; } .pd-stats b { font-size: 1.05rem; } .pd-stats small { font-size: .72rem; } }
+.shell:has(.vroom) .bell-fab, body:has(.vroom) .bell-fab { display: none; }
+.pd-stats > div { min-width: 0; } .pd-stats b { overflow-wrap: anywhere; }
+.page { grid-template-columns: minmax(0, 1fr); } .page > * { min-width: 0; }
